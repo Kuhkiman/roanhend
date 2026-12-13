@@ -1,0 +1,40 @@
+name: coin-screener
+
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"   # about every 10 minutes; GitHub may run late
+  workflow_dispatch:
+    inputs:
+      send_test:
+        description: "Send a test Telegram message"
+        type: boolean
+        default: true
+
+concurrency:
+  group: coin-screener
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+      - run: python3 tracker.py
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          SEND_TEST: ${{ inputs.send_test }}
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('state.json') != ''
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
