@@ -2,7 +2,7 @@ name: coin-screener
 
 on:
   schedule:
-    - cron: "3-59/10 * * * *"   # about every 10 minutes; GitHub may run late
+    - cron: "3-59/5 * * * *"   # about every 10 minutes; GitHub may run late
   workflow_dispatch:
     inputs:
       send_test:
