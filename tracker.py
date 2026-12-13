@@ -13,12 +13,17 @@ from datetime import datetime
 
 # ---------------- Settings you can change ----------------
 MIN_LIQUIDITY_USD = 5_000     # skip pools thinner than this
-MIN_AGE_MIN = 10              # wait before judging a new coin
-MAX_AGE_MIN = 90              # stop retrying after this
+MIN_AGE_MIN = 5               # wait before judging a new coin
+MAX_AGE_MIN = 45              # stop retrying after this
 MAX_RISK_SCORE = 30           # RugCheck normalised score, higher = riskier
 MAX_TOP_HOLDER_PCT = 10
 MAX_TOP10_PCT = 35
 MIN_LP_LOCKED_PCT = 90
+MAX_DROP_1H_PCT = 30          # skip if price fell more than this in 1 hour
+MAX_DROP_6H_PCT = 50          # same, over 6 hours
+MAX_RISE_1H_PCT = 150         # skip if it already shot up this much
+MAX_RISE_5M_PCT = 40          # skip if it is spiking right now
+MIN_BUYERS_1H = 30            # skip coins almost nobody is buying now
 WALLETS_TO_TRACE = 10         # top holders whose funding we check
 MIN_WALLETS_TRACED = 6        # fewer than this = cannot verify, no alert
 SAME_TIME_SECONDS = 60        # wallets first funded this close together
@@ -28,6 +33,7 @@ NEW_POOL_PAGES = 5
 
 GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page="
 RUGCHECK = "https://api.rugcheck.xyz/v1/tokens/{}/report"
+POOLS = "https://api.geckoterminal.com/api/v2/networks/solana/tokens/{}/pools"
 STATE_FILE = "state.json"
 
 
@@ -196,8 +202,44 @@ def connection_flags(holders, creator):
     return list(dict.fromkeys(flags)), len(traced)
 
 
-def evaluate(report):
+# ---------- is it still alive right now? ----------
+def market_flags(mint):
+    pools = http_json(POOLS.format(mint)).get("data") or []
+    time.sleep(6)
+    if not pools:
+        return ["no market data"]
+    try:
+        best = max((p["attributes"] for p in pools),
+                   key=lambda a: float(a.get("reserve_in_usd") or 0))
+        liquidity = float(best.get("reserve_in_usd") or 0)
+        change_1h = float(best["price_change_percentage"]["h1"])
+        change_6h = float(best["price_change_percentage"]["h6"])
+        change_5m = float(best["price_change_percentage"]["m5"])
+        buyers = int(best["transactions"]["h1"]["buyers"])
+    except (KeyError, TypeError, ValueError):
+        return ["market data incomplete"]
+    flags = []
+    if liquidity < MIN_LIQUIDITY_USD:
+        flags.append(f"liquidity now only ${liquidity:,.0f}")
+    if change_1h < -MAX_DROP_1H_PCT:
+        flags.append(f"down {-change_1h:.0f}% in 1 hour")
+    if change_6h < -MAX_DROP_6H_PCT:
+        flags.append(f"down {-change_6h:.0f}% in 6 hours")
+    if change_1h > MAX_RISE_1H_PCT:
+        flags.append(f"already up {change_1h:.0f}% in 1 hour")
+    if change_5m > MAX_RISE_5M_PCT:
+        flags.append(f"spiking, up {change_5m:.0f}% in 5 minutes")
+    if change_5m < -MAX_DROP_1H_PCT:
+        flags.append(f"down {-change_5m:.0f}% in 5 minutes")
+    if buyers < MIN_BUYERS_1H:
+        flags.append(f"only {buyers} buyers in the last hour")
+    return flags
+
+
+def evaluate(mint, report):
     flags = contract_flags(report)
+    if not flags:
+        flags = market_flags(mint)
     if flags:                      # skip slow tracing for obvious fails
         return flags, 0
     return connection_flags(holder_wallets(report), report.get("creator"))
@@ -216,7 +258,7 @@ def telegram(text):
 def alert_text(mint, report, traced):
     meta = report.get("tokenMeta") or {}
     name = str(meta.get("symbol") or "unknown")[:20]
-    return (f"New coin passed screening: {name}\n"
+    return (f"EARLY alert, unproven: {name}\n"
             f"Risk score: {report.get('score_normalised')}\n"
             f"Wallets traced: {traced}, no links found\n"
             f"Address: {mint}\n"
@@ -258,7 +300,7 @@ def main():
     for mint in ready:
         try:
             report = http_json(RUGCHECK.format(mint))
-            flags, traced = evaluate(report)
+            flags, traced = evaluate(mint, report)
             if not flags:
                 telegram(alert_text(mint, report, traced))
                 alerts += 1
